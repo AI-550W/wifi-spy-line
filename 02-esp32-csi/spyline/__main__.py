@@ -31,6 +31,39 @@ def build_backend(name: str, udp_host: str, udp_port: int,
     raise SystemExit(f"unknown backend: {name}")
 
 
+def acquire_single_lock(key: int):
+    """同一端口只允许一个 spyline 实例运行；已有实例时返回 None。
+
+    两个实例同时跑会给板子发双倍探测包（50Hz×2），还会让两边都发微信通知。
+    锁文件放在系统临时目录，进程退出（含崩溃）时由操作系统自动释放。
+    """
+    import tempfile
+
+    path = os.path.join(tempfile.gettempdir(), f"spyline-{key}.lock")
+    f = None
+    try:
+        f = open(path, "a+")
+        f.seek(0)
+        if f.read(1) == "":
+            f.write("0")
+            f.flush()
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+        return None
+
+
 def term_bar(state: str, energy: float, th: dict, links: list) -> str:
     r = links[0]["rssi"] if links else None
     return (f"[{time.strftime('%H:%M:%S')}] {state:<6} energy={energy:5.2f} "
@@ -66,6 +99,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--headless", action="store_true", help="只在终端打印，不开 HTTP 服务")
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     args = ap.parse_args(argv)
+
+    # 单实例保护：重复启动会让探测包翻倍、板子帧流抖动，出现“没人也一直报警”
+    lock_key = args.udp_port if args.backend == "udp" else args.port
+    _lock = acquire_single_lock(lock_key)
+    if _lock is None:
+        hint = (f"UDP {lock_key} 已被占用，请先关闭已经打开的 spyline 窗口（或旧的后台进程）再启动。"
+                if args.backend == "udp" else f"端口 {args.port} 已被另一个 spyline 占用，请先关闭它。")
+        print(f"[错误] 已有另一个 spyline 在运行：{hint}", file=sys.stderr)
+        return 1
 
     backend_name = args.backend
     try:

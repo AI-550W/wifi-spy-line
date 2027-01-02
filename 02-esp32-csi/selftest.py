@@ -59,6 +59,11 @@ def test_udp_parse_and_receive():
     b = UdpCsiBackend(port=0)
     assert b.parse(b'{"seq":1,"rssi":-48.5}') == -48.5
     assert abs(b.parse(b'{"amp":[10,10,10,10]}') - 20.0) < 1e-6
+    # ESP32-S3 HT 帧 128 值 = 前 64（L-LTF，稳定）+ 后 64（HT-LTF，随接收增益档位跳变）：
+    # 标量只认前 64 个，且优先于 rssi 字段（旧固件的 rssi 是全 128 的均值，会台阶式误报）
+    amp128 = [10.0] * 64 + [100.0] * 64
+    v = b.parse(json.dumps({"seq": 1, "rssi": 35.0, "amp": amp128}).encode())
+    assert abs(v - 20.0) < 1e-6, v
     assert b.parse(b"not json") is None
     assert b.parse(b'{"foo":1}') is None
 

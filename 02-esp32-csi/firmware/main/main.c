@@ -12,7 +12,8 @@
  *
  * 协议（与 02-esp32-csi/README.md 一致）：
  *   {"seq":128,"ts":12.345,"rssi":-48.52,"amp":[12.3,11.8,...]}
- *   其中 rssi = 20*log10(mean(amp))（按协议，没有 rssi 时程序也会用 amp 算同一个值）。
+ *   其中 rssi = 20*log10(mean(前 64 个子载波))：HT 帧 128 个值 = 前 64（L-LTF）+ 后 64（HT-LTF），
+ *   后 64 个的幅度随接收增益档位整体跳 5~10dB，前半段在三档间稳定（±0.3dB），所以标量只用前半段。
  */
 #include <string.h>
 #include <stdio.h>
@@ -46,6 +47,10 @@ static const char *TAG = "csi-node";
 typedef struct {
     uint16_t len;      /* CSI buf 字节数（每 2 字节 = 1 个子载波的 imag/real） */
     int8_t rssi;       /* 驱动给的包级 RSSI（dBm） */
+    uint16_t sig_len;  /* 802.11 帧长（含 FCS，用于区分探测包与信标/背景帧） */
+    uint8_t rate;      /* 速率索引 */
+    uint8_t mcs;       /* MCS 索引 */
+    uint8_t sig_mode;  /* 0=非 HT，1=HT */
     uint32_t ts_ms;    /* 开机以来的毫秒数 */
     int8_t buf[RAW_MAX];
 } csi_frame_t;
@@ -64,6 +69,10 @@ static void csi_rx_cb(void *ctx, wifi_csi_info_t *info)
     csi_frame_t f;
     f.len = (info->len > RAW_MAX) ? (uint16_t)RAW_MAX : (uint16_t)info->len;
     f.rssi = info->rx_ctrl.rssi;
+    f.sig_len = (uint16_t)info->rx_ctrl.sig_len;
+    f.rate = (uint8_t)info->rx_ctrl.rate;
+    f.mcs = (uint8_t)info->rx_ctrl.mcs;
+    f.sig_mode = (uint8_t)info->rx_ctrl.sig_mode;
     f.ts_ms = (uint32_t)(esp_timer_get_time() / 1000);
     memcpy(f.buf, info->buf, f.len);
     (void)xQueueSend(s_queue, &f, 0);   /* 队列满则丢帧，绝不阻塞 WiFi 任务 */
@@ -111,14 +120,21 @@ static void csi_sender_task(void *arg)
                     float a = (float)f.buf[2 * i];
                     float b = (float)f.buf[2 * i + 1];
                     amp[i] = sqrtf(a * a + b * b);
+                }
+                /* 标量只用前 64 个（L-LTF）：HT 帧后半段（HT-LTF）幅度随增益档位跳 5~10dB，会误报 */
+                int n_scalar = (nsub > 64) ? 64 : nsub;
+                for (int i = 0; i < n_scalar; i++) {
                     sum += amp[i];
                 }
-                float mean = sum / (float)nsub;
+                float mean = sum / (float)n_scalar;
                 float scalar = (mean > 0.01f) ? 20.0f * log10f(mean) : -99.0f;
 
                 int p = snprintf(json, sizeof(json),
-                                 "{\"seq\":%lu,\"ts\":%.3f,\"rssi\":%.2f,\"amp\":[",
-                                 (unsigned long)f.ts_ms, (double)f.ts_ms / 1000.0, (double)scalar);
+                                 "{\"seq\":%lu,\"ts\":%.3f,\"rssi\":%.2f,"
+                                 "\"drssi\":%d,\"sig\":%u,\"rate\":%u,\"mcs\":%u,\"mode\":%u,\"amp\":[",
+                                 (unsigned long)f.ts_ms, (double)f.ts_ms / 1000.0, (double)scalar,
+                                 (int)f.rssi, (unsigned)f.sig_len, (unsigned)f.rate,
+                                 (unsigned)f.mcs, (unsigned)f.sig_mode);
                 for (int i = 0; i < nsub && p < (int)sizeof(json) - 12; i++) {
                     p += snprintf(json + p, sizeof(json) - p, "%s%.1f",
                                   (i == 0) ? "" : ",", (double)amp[i]);

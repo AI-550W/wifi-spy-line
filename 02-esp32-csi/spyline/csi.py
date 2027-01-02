@@ -71,7 +71,8 @@ class UdpCsiBackend:
       rssi : float（必填）每帧标量（dBm 或任意幅度对数值均可）
       seq  : int（可选）
       ts   : float（可选，设备端时间戳）
-      amp  : list[float]（可选，子载波幅度数组；无 rssi 时用 20*log10(mean(|amp|)) 代替）
+      amp  : list[float]（可选，子载波幅度数组；有 amp 时优先用 20*log10(mean(|amp|)) 算标量，
+             128 个值时只取前 64 个（L-LTF）——后 64 个（HT-LTF）会随接收增益档位整体跳变）
 
     探测包：CSI 只在「收到包」时产生。收到板子发来的第一包（固件每秒广播
     {"hello":"csi-node","ip":"..."}）后，本后端记住板子 IP，并按 probe_hz 的节拍
@@ -119,17 +120,22 @@ class UdpCsiBackend:
             return float(obj)
         if not isinstance(obj, dict):
             return None
-        v = obj.get("rssi")
-        if isinstance(v, (int, float)):
-            return float(v)
         amp = obj.get("amp")
         if isinstance(amp, list) and amp:
             try:
-                mean = sum(abs(float(x)) for x in amp) / len(amp)
+                # ESP32-S3 的 HT 帧 CSI 是 128 个值 = 前 64（L-LTF）+ 后 64（HT-LTF）。
+                # 后 64 个的幅度会随接收增益档位整体跳 5~10dB（实测三档 15/27/33dB，形状也不同），
+                # 而前 64 个在三档之间稳定在 ±0.3dB 内。必须只用前 64 个算标量，
+                # 否则静置时标量也会台阶式跳变 → 误报「有人走动」。旧固件也在这里兜底。
+                use = amp[:64] if len(amp) >= 128 else amp
+                mean = sum(abs(float(x)) for x in use) / len(use)
                 if mean > 0:
                     return 20.0 * math.log10(mean)
             except (TypeError, ValueError):
                 return None
+        v = obj.get("rssi")
+        if isinstance(v, (int, float)):
+            return float(v)
         return None
 
     def _loop(self) -> None:
