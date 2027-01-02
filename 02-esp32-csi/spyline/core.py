@@ -62,6 +62,8 @@ class Engine:
         self._last_calib_energy: float | None = None
         self._last_state_t: float | None = None
         self._link_baseline: dict[str, float] = {}
+        # 后端直接给出的运动能量（CSI 形状变化能量等）：有则优先用，没有就退回流水线从标量算
+        self._link_energy: dict[str, float] = {}
         # 激光警戒线：每次从“无运动”进入 MOTION/ACTIVE 记一次“穿越”。
         # crossings 只保留最近 200 条供界面展示；今日计数单独累加，不受这个上限截断。
         self.crossings: deque[dict] = deque(maxlen=200)
@@ -141,6 +143,14 @@ class Engine:
                     self.pipelines[lid] = LinkPipeline(lid, LinkConfig())
                 p = self.pipelines[lid]
                 p.push(float(lk["rssi"]))
+                e_ext = lk.get("energy")
+                if isinstance(e_ext, (int, float)) and not isinstance(e_ext, bool):
+                    self._link_energy[lid] = max(0.0, float(e_ext))
+                else:
+                    self._link_energy.pop(lid, None)
+            for lid in list(self._link_energy):
+                if lid not in alive:
+                    del self._link_energy[lid]
 
             # 融合：各链路能量按「安静程度」加权，越安静的链路权重越高
             energies = []
@@ -148,7 +158,7 @@ class Engine:
                 p = self.pipelines.get(lid)
                 if p is None or p.samples < 2:
                     continue
-                energies.append((lid, p.last_energy))
+                energies.append((lid, self._link_energy.get(lid, p.last_energy)))
             if energies:
                 weights = []
                 for lid, e in energies:
@@ -235,8 +245,9 @@ class Engine:
             return []
         best_id, best_e = None, -1.0
         for lid, p in self.pipelines.items():
-            if p.samples >= 2 and p.last_energy > best_e:
-                best_id, best_e = lid, p.last_energy
+            e = self._link_energy.get(lid, p.last_energy)
+            if p.samples >= 2 and e > best_e:
+                best_id, best_e = lid, e
         if best_id is None or best_e < self.thresholds.motion_exit:
             return []
         return [{
@@ -260,7 +271,7 @@ class Engine:
                     "id": lid,
                     "ssid": mask_ssid(self.link_meta.get(lid, {}).get("ssid")),
                     "rssi": round(p.last_value, 1) if p.last_value is not None else None,
-                    "energy": round(p.last_energy, 2),
+                    "energy": round(self._link_energy.get(lid, p.last_energy), 2),
                     "samples": p.samples,
                     "outliers": p.outliers,
                 })

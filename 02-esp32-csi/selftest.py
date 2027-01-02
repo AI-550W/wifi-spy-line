@@ -88,6 +88,82 @@ def test_udp_parse_and_receive():
     print(f"[ok] UDP 收包: 5 帧全部收到，窗口内多帧取中位数 {links[0]['rssi']}（-47..-51 的中位）")
 
 
+def test_csi_shape_energy():
+    """CSI 形状变化能量：形状不变→0；形状变（有人走过）→大；坏帧/非 HT 帧丢弃；
+    引擎优先用后端给的 energy（标量不动也能报警）。"""
+    from spyline.csi import csi_shape_distance, csi_shape_vector
+    from spyline.core import Engine
+
+    def amp_of(ripple):
+        """128 个槽：前 64（1..26 / 38..63 是 52 个有效子载波），后 64 填常数（不参与）。"""
+        a = [0.0] * 128
+        for k, i in enumerate(list(range(1, 27)) + list(range(38, 64))):
+            a[i] = 10.0 * (1.0 + ripple * math.sin(k * 0.35))
+        for i in range(64, 128):
+            a[i] = 10.0
+        return a
+
+    v0 = csi_shape_vector(amp_of(0.2))
+    assert v0 is not None and len(v0) == 52, v0
+    assert abs(sum(v0)) < 1e-6, sum(v0)                 # 已减去帧均值（去掉整体增益）
+    assert csi_shape_vector(amp_of(0.2)[:64]) is None   # 非 HT 帧（64 个值）不参与
+    bad = amp_of(0.2)
+    bad[10] = 0.0
+    assert csi_shape_vector(bad) is None                # 死子载波 → 坏帧丢弃
+    v1 = csi_shape_vector(amp_of(0.9))
+    d_change = csi_shape_distance(v0, v1)
+    assert d_change > 0.5, d_change
+
+    # 真实 UDP：第一拍无能量；第二拍形状变 → 能量大；形状稳定后回落
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    rx = UdpCsiBackend(host="127.0.0.1", port=port)
+    rx.start()
+    time.sleep(0.2)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def burst(ripple, n=6):
+        raw = json.dumps({"seq": 1, "rssi": 21.0, "amp": amp_of(ripple)}).encode()
+        for _ in range(n):
+            tx.sendto(raw, ("127.0.0.1", port))
+        time.sleep(0.15)
+
+    try:
+        burst(0.2)
+        l0 = rx.sample()[0]
+        assert "energy" not in l0, l0                   # 第一拍没有上一拍可比
+        burst(0.9)
+        l1 = rx.sample()[0]
+        assert l1["energy"] > 0.6, l1
+        burst(0.9)
+        rx.sample()
+        burst(0.9)
+        l3 = rx.sample()[0]
+        assert l3["energy"] < 0.3, l3                   # 形状稳定 2 拍后回落
+    finally:
+        tx.close()
+        rx.stop()
+
+    # 引擎优先用后端给的 energy：标量恒定 21.0，静置 0.2 → EMPTY；抬到 2.0 → 报警并计穿越
+    eng = Engine(calibrate_secs=2)
+    eng.start_calibration(now=0.0)
+    now = 0.0
+    for _ in range(30):
+        now += 0.2
+        eng.step([{"id": "csi:esp32-s3", "ssid": "x", "rssi": 21.0, "energy": 0.2}], now=now)
+    s0 = eng.snapshot()
+    assert s0["state"] == "EMPTY" and s0["crossings_today"] == 0, (s0["state"], s0["crossings_today"])
+    for _ in range(5):
+        now += 0.2
+        eng.step([{"id": "csi:esp32-s3", "ssid": "x", "rssi": 21.0, "energy": 2.0}], now=now)
+    s1 = eng.snapshot()
+    assert s1["state"] in ("MOTION", "ACTIVE"), s1["state"]
+    assert s1["crossings_today"] == 1, s1["crossings_today"]
+    print(f"[ok] CSI 形状能量: 形状变化 {d_change:.2f} dB；静置 energy 0.2→EMPTY，2.0→{s1['state']} 计 1 次")
+
+
 def test_probe_loop():
     """板子发来第一包（hello）后，程序要按 probe_hz 往板子 probe_port 发探测包。"""
     plate = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)   # 扮演板子的 5004
@@ -304,7 +380,7 @@ def test_simulator_full_flow():
 if __name__ == "__main__":
     ok = True
     for fn in (test_hampel_and_energy, test_csi_simulator, test_mask_ssid,
-               test_udp_parse_and_receive, test_probe_loop, test_crossings,
+               test_udp_parse_and_receive, test_csi_shape_energy, test_probe_loop, test_crossings,
                test_crossing_cooldown_and_daily_count, test_sensitivity,
                test_webhook_ui_api, test_simulator_full_flow):
         try:

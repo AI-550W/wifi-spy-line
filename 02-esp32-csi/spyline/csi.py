@@ -7,8 +7,9 @@
     {"seq": 128, "rssi": -48.5, "amp": [12.3, 11.8, ...]}     # amp 可选
     {"rssi": -48.5}
 
-本程序只用「每帧一个标量」喂给与上篇相同的流水线；20–50 帧/秒的采样密度
-才是 CSI 相比笔记本 RSSI（5–25 秒刷新一次）的关键差别。
+有 amp 数组时（真实板子）：按 5Hz 节拍把这一拍收到的多帧 CSI 压成「形状向量」取中位数，
+再算它与上一拍形状的 RMS 差作为「运动能量」交给引擎（实测静置 0.2~0.5，有人走过 1~3）；
+标量 rssi 只用来显示。只有标量的旧格式（没有 amp）仍然走与上篇相同的「标量→流水线」。
 
 没有板子时用 CsiSimulatorBackend（--backend simulate）跑通整条链路。
 """
@@ -21,6 +22,54 @@ import socket
 import threading
 import time
 from collections import deque
+
+# 每帧 CSI 形状相关的常量（ESP32-S3 HT20 帧，实测）：
+#   amp 长度 128 = 前 64 个槽（L-LTF，稳定）+ 后 64 个槽（HT-LTF，随接收增益档位跳 5~10dB，不能用）。
+#   前 64 个槽里有效子载波是 1..26 和 38..63（槽 0 是直流、27..37 是保护带，恒为 0），共 52 个。
+_CSI_LTF_SLOTS = 64
+_CSI_TONES = tuple(range(1, 27)) + tuple(range(38, 64))
+_SHAPE_HISTORY = 3        # 形状变化能量：最近 3 拍（0.6 秒）取中位数，压掉单拍毛刺
+_SHAPE_GAP_RESET = 2.0    # 两拍间隔超过 2 秒（断流后恢复）重新起算，不跨空档比形状
+
+
+def _median_vals(vals: list[float]) -> float:
+    s = sorted(vals)
+    n = len(s)
+    if n == 0:
+        return 0.0
+    m = n // 2
+    return s[m] if n % 2 else 0.5 * (s[m - 1] + s[m])
+
+
+def csi_shape_vector(amp) -> list[float] | None:
+    """把一帧 CSI 幅度数组压成「形状向量」：只用 L-LTF 的 52 个有效子载波，
+    转成 dB 后减去这帧的均值（去掉整体增益/距离），只留信道的频率形状。
+
+    静置时形状几乎不变，有人走过时多径被打乱、形状会变——这才是 CSI 真正的运动信号；
+    整体均值（标量 rssi）只随快衰落变化，实测走动时只动 0.5~1 dB，太弱。
+    非 HT 帧（长度不足 128）或带死子载波的坏帧（实测偶发：一帧里有子载波掉到 0）返回 None。
+    """
+    if not isinstance(amp, list) or len(amp) < 2 * _CSI_LTF_SLOTS:
+        return None
+    tones = []
+    for i in _CSI_TONES:
+        try:
+            v = float(amp[i])
+        except (IndexError, TypeError, ValueError):
+            return None
+        if v < 1.0:            # 正常子载波幅度约 10~20；<1 说明这一帧该子载波估计坏了
+            return None
+        tones.append(20.0 * math.log10(v))
+    mu = sum(tones) / len(tones)
+    return [t - mu for t in tones]
+
+
+def csi_shape_distance(a: list[float], b: list[float]) -> float:
+    """两拍形状向量的 RMS 差（dB）。实测静置 0.2~0.5，有人走过 1~3。"""
+    n = min(len(a), len(b))
+    if n <= 0:
+        return 0.0
+    return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(n)) / n)
 
 
 class CsiSimulatorBackend:
@@ -71,8 +120,9 @@ class UdpCsiBackend:
       rssi : float（必填）每帧标量（dBm 或任意幅度对数值均可）
       seq  : int（可选）
       ts   : float（可选，设备端时间戳）
-      amp  : list[float]（可选，子载波幅度数组；有 amp 时优先用 20*log10(mean(|amp|)) 算标量，
-             128 个值时只取前 64 个（L-LTF）——后 64 个（HT-LTF）会随接收增益档位整体跳变）
+      amp  : list[float]（可选，子载波幅度数组；128 个值时只取前 64 个（L-LTF）——后 64 个（HT-LTF）
+             会随接收增益档位整体跳变）。有 amp 时还会算「形状变化能量」（相邻两拍形状 RMS 差）
+             作为该链路的 motion energy（link["energy"]），比标量 rssi 灵敏得多。
 
     探测包：CSI 只在「收到包」时产生。收到板子发来的第一包（固件每秒广播
     {"hello":"csi-node","ip":"..."}）后，本后端记住板子 IP，并按 probe_hz 的节拍
@@ -88,6 +138,11 @@ class UdpCsiBackend:
         self.probes_sent = 0
         self._peer_ip: str | None = None
         self._pending: list[float] = []      # 两次 sample() 之间收到的标量，sample() 时取中位数
+        self._pending_shapes: list[list[float]] = []   # 同一拍收到的形状向量（算形状变化能量用）
+        self._prev_shape: list[float] | None = None
+        self._prev_shape_t: float = 0.0
+        self._shape_hist: deque[float] = deque(maxlen=_SHAPE_HISTORY)
+        self._last_energy: float | None = None
         self._last_val: float | None = None
         self._last_t: float = 0.0
         self.packet_count = 0
@@ -116,6 +171,11 @@ class UdpCsiBackend:
             obj = json.loads(raw.decode("utf-8", "ignore"))
         except Exception:
             return None
+        return self._scalar_of(obj)
+
+    @staticmethod
+    def _scalar_of(obj) -> float | None:
+        """一帧 JSON 对象的标量（用于显示 / 没有 amp 时的老路径）。"""
         if isinstance(obj, (int, float)):
             return float(obj)
         if not isinstance(obj, dict):
@@ -160,13 +220,22 @@ class UdpCsiBackend:
                 self._peer_ip = addr[0]
                 if self.probe_hz > 0 and self._probe_thread is None:
                     self._start_probe()
-            v = self.parse(data)
+            try:
+                obj = json.loads(data.decode("utf-8", "ignore"))
+            except Exception:
+                continue
+            v = self._scalar_of(obj)
             if v is None:
                 continue
+            shape = csi_shape_vector(obj.get("amp")) if isinstance(obj, dict) else None
             with self._lock:
                 self._pending.append(v)
                 if len(self._pending) > 200:
                     del self._pending[:-200]
+                if shape is not None:
+                    self._pending_shapes.append(shape)
+                    if len(self._pending_shapes) > 200:
+                        del self._pending_shapes[:-200]
                 self._last_t = time.time()
                 self.packet_count += 1
                 self._pkt_times.append(self._last_t)
@@ -214,11 +283,32 @@ class UdpCsiBackend:
             n = sum(1 for t in self._pkt_times if now - t <= window)
         return round(n / window, 1)
 
+    def _tick_energy(self, shapes: list[list[float]], now: float) -> float | None:
+        """把这一拍（约 0.2s、6~10 帧）的形状向量逐点取中位数，与上一拍比 RMS 差，
+        再用最近 3 拍的中位数当运动能量（dB）。"""
+        n = len(shapes[0])
+        cur = [_median_vals([s[j] for s in shapes]) for j in range(n)]
+        prev, prev_t = self._prev_shape, self._prev_shape_t
+        self._prev_shape, self._prev_shape_t = cur, now
+        if prev is None or now - prev_t > _SHAPE_GAP_RESET:
+            self._shape_hist.clear()       # 断流后第一次：只记形状，不产生能量
+            return None
+        d = csi_shape_distance(cur, prev)
+        self._shape_hist.append(d)
+        return _median_vals(list(self._shape_hist))
+
     def sample(self) -> list[dict]:
-        """本采样周期（默认 0.2s）的代表值：窗口内收到的多帧标量取中位数，抗单帧毛刺/突发。"""
+        """本采样周期的代表值：
+        - rssi：窗口内多帧标量取中位数（显示 / 兼容用）
+        - energy：窗口内多帧 CSI 形状向量取中位数，与上一拍的形状 RMS 差（最近 3 拍中位数），
+          作为运动能量直接交给引擎（实测静置 0.2~0.5，有人走过 1~3）。
+        """
         now = time.time()
         with self._lock:
             if self._last_t == 0.0 or now - self._last_t > 5.0:
+                # 断流：清掉上一拍形状历史，恢复后重新起算
+                self._prev_shape = None
+                self._shape_hist.clear()
                 return []   # 板子还没发数据 / 断流
             if self._pending:
                 vals = sorted(self._pending)
@@ -226,6 +316,15 @@ class UdpCsiBackend:
                 mid = len(vals) // 2
                 self._last_val = vals[mid] if len(vals) % 2 else 0.5 * (vals[mid - 1] + vals[mid])
             v = self._last_val
+            shapes = self._pending_shapes
+            self._pending_shapes = []
         if v is None:
             return []
-        return [{"id": "csi:esp32-s3", "ssid": "ESP32-S3-CSI", "rssi": round(v, 2)}]
+        if shapes:
+            e = self._tick_energy(shapes, now)
+            if e is not None:
+                self._last_energy = e
+        link = {"id": "csi:esp32-s3", "ssid": "ESP32-S3-CSI", "rssi": round(v, 2)}
+        if self._last_energy is not None:
+            link["energy"] = round(self._last_energy, 2)
+        return [link]
