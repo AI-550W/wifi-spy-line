@@ -38,6 +38,13 @@
   button:disabled{opacity:.55;cursor:default}
   .tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:2px 9px}
   .tag.on{color:var(--ok);border-color:rgba(61,220,151,.4)}
+  .tag.sim{color:#ffd166;border-color:rgba(255,209,102,.55);background:rgba(255,209,102,.10)}
+  .sim-banner{display:none;margin:0 0 14px;padding:10px 14px;border-radius:12px;font-size:12.5px;line-height:1.7;
+              color:#ffe2a0;background:rgba(255,209,102,.12);border:1px solid rgba(255,209,102,.45)}
+  .sim-banner.on{display:block}
+  .sim-banner b{color:#ffd166}
+  .sim-banner code{font-family:Consolas,Menlo,monospace;font-size:12px;color:#fff;
+                   background:rgba(0,0,0,.25);padding:1px 5px;border-radius:5px}
 
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 16px 14px;
         backdrop-filter:blur(18px);box-shadow:0 10px 40px rgba(0,0,0,.28)}
@@ -143,6 +150,11 @@
     <button id="sndBtn" class="on">提示音：开</button>
     <button id="recal">重新校准</button>
   </header>
+
+  <div class="sim-banner" id="simBanner">
+    <b>当前是模拟模式</b>：内置模拟源每隔几秒就会“生成”一次有人走过，报警和穿越记录都是假的，不是 ESP32 板子的数据。
+    接板子请关掉本窗口，改用 <code>start.bat</code> 或 <code>python -m spyline --backend udp --udp-port 5005</code> 启动。
+  </div>
 
   <section class="card stage-card" id="stageCard">
     <div class="stage-head">
@@ -530,7 +542,12 @@ function render(snap){
   $('thM').textContent = snap.thresholds.motion_enter.toFixed(2);
   $('thM2').textContent = snap.thresholds.motion_enter.toFixed(2);
   $('thA2').textContent = snap.thresholds.active_enter.toFixed(2);
-  $('backendTag').textContent = 'backend: ' + (snap.runner && snap.runner.backend || '—');
+  const isSim = !!(snap.runner && snap.runner.backend === 'simulate');
+  const btag = $('backendTag');
+  btag.textContent = 'backend: ' + (snap.runner && snap.runner.backend || '—')
+    + (isSim ? '（模拟，非板子数据）' : '');
+  btag.classList.toggle('sim', isSim);
+  $('simBanner').classList.toggle('on', isSim);
   const wh = $('webhookTag');
   const whErr = !!(snap.webhook && snap.webhook_error);
   wh.textContent = '微信通知: ' + (snap.webhook ? (whErr ? '推送失败' : '已开启') : '未开启');

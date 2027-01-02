@@ -131,7 +131,7 @@ flash.bat COM5        :: 一步完成：自动读本机当前 WiFi 生成配置 
     sdkconfig.defaults  ESP32-S3 / 16MB Flash / 单应用大分区 / 1kHz tick
   verify.py          实测记录器：读 /api/state 打印帧率/能量/命中并导出 CSV（上篇也能用）
   selftest.py        自测：python selftest.py
-  start.bat          双击启动（默认模拟源）
+  start.bat          双击启动（默认 --backend udp 接板子；看模拟效果用 start.bat --backend simulate）
 ```
 
 ## 验证「更强了」
