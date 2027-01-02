@@ -12,24 +12,28 @@
 ```bat
 cd 02-esp32-csi
 
-:: 1) 先看效果：模拟 CSI 源（5Hz，随机“人走过”）
+:: 1) 板子到了（推荐）：双击 start.bat，或在命令行运行 start.bat
+::    等价于：python -m spyline --backend udp --udp-port 5005
+start.bat
+:: 打开 http://127.0.0.1:8732，右上角应显示 backend: udp
+
+:: 2) 没板子先看效果：模拟 CSI 源（每 6–14 秒自动“生成”一次有人走过）
 python -m spyline
-:: 打开 http://127.0.0.1:8732
+:: 或：start.bat --backend simulate
+:: 模拟模式下页面顶部有黄色提示条；报警是假数据，不是板子误报
 
-:: 2) 板子到了：监听 ESP32-S3 发来的 CSI 帧（固件见 firmware/，烧录步骤见下文「固件」一节）
-python -m spyline --backend udp --udp-port 5005
-
-:: 可选：探测包频率（默认 50Hz，发给板子 5004 端口触发 CSI；0=不发，靠板子自身/其它流量触发）
-python -m spyline --backend udp --probe-hz 50
-
-:: 可选：调灵敏度（默认 1.2，>1 更敏感；1.0 是标准档）
-python -m spyline --sensitivity 2.0
+:: 可选参数直接跟在 start.bat 后面（start.bat 已默认带 --backend udp）
+start.bat --sensitivity 2.0
+:: 探测包频率（默认 50Hz，发给板子 5004 端口触发 CSI；0=不发，靠板子自身/其它流量触发）
+start.bat --probe-hz 50
+:: 直接用完整命令也可以：
+:: python -m spyline --backend udp --udp-port 5005 --sensitivity 2.0 --probe-hz 50
 
 :: 可选：微信通知。推荐直接在仪表盘点右上角「微信推送」填 Server酱 SendKey（可随时开/关）；
 :: 也可以用命令行（三选一即可，企业微信群机器人 / Server酱 / PushPlus 都认）：
-python -m spyline --webhook "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=你的key"
-python -m spyline --webhook "https://sctapi.ftqq.com/你的SENDKEY.send"
-python -m spyline --webhook "https://www.pushplus.plus/send?token=你的token"
+start.bat --webhook "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=你的key"
+start.bat --webhook "https://sctapi.ftqq.com/你的SENDKEY.send"
+start.bat --webhook "https://www.pushplus.plus/send?token=你的token"
 ```
 
 页面开关填的 SendKey 保存在本机 `02-esp32-csi/.notify.json`（已 gitignore，不进仓库），
