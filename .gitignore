@@ -5,3 +5,14 @@ __pycache__/
 _shot*.png
 *.log
 .env
+
+# 下篇固件：本地 WiFi 配置（含密码）与 ESP-IDF 构建产物
+02-esp32-csi/firmware/main/wifi_config.h
+02-esp32-csi/firmware/sdkconfig
+02-esp32-csi/firmware/sdkconfig.old
+02-esp32-csi/firmware/build/
+02-esp32-csi/firmware/managed_components/
+
+# 页面里填的微信推送 SendKey（含密钥，只存本机）
+02-esp32-csi/.notify.json
+02-esp32-csi/.notify.json.tmp

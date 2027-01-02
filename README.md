@@ -27,6 +27,8 @@ python -m spyline                        :: 先看效果：模拟 CSI 源，打�
 python -m spyline --backend udp --udp-port 5005   :: 板子到了：监听 ESP32-S3 发来的 CSI 帧（JSON over UDP）
 ```
 
+板子固件也在仓库里：`02-esp32-csi/firmware/`（ESP-IDF 工程，刷一次即可；电脑端程序会自动往板子 5004 端口发探测包触发 CSI 帧）。烧录步骤见 `02-esp32-csi/README.md` 的「固件」一节。
+
 ### 微信通知（可选，仅第二篇 `02-esp32-csi` 支持）
 
 ```bat

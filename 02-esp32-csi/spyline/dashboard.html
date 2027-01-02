@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WiFi 激光警戒线 · ESP32-S3 CSI</title>
+<style>
+  :root{
+    --bg0:#0b0f17; --bg1:#121826; --card:rgba(255,255,255,.055); --line:rgba(255,255,255,.09);
+    --txt:#e8edf5; --dim:#8b97ab; --faint:#5b677a;
+    --empty:#5b677a; --still:#4fc3f7; --motion:#ffd166; --active:#ff5d73; --ok:#3ddc97;
+    --red:#ff5d73; --cyan:#4fc3f7;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; color:var(--txt);
+    font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:
+      radial-gradient(1100px 600px at 12% -8%, rgba(79,195,247,.14), transparent 60%),
+      radial-gradient(900px 560px at 95% 8%, rgba(255,93,115,.12), transparent 60%),
+      linear-gradient(160deg,var(--bg0),var(--bg1));
+    background-attachment:fixed;
+  }
+  .wrap{max-width:1120px;margin:0 auto;padding:22px 18px 40px}
+  header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  .brand{font-weight:700;letter-spacing:.14em;font-size:15px}
+  .brand small{display:block;font-weight:400;letter-spacing:.04em;color:var(--dim);font-size:11px;margin-top:2px}
+  .live{display:inline-flex;align-items:center;gap:6px;font-size:11px;letter-spacing:.1em;color:var(--dim);
+        border:1px solid var(--line);border-radius:999px;padding:3px 10px}
+  .live i{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok);
+          animation:pulse 1.8s infinite}
+  @keyframes pulse{50%{opacity:.35}}
+  .spacer{flex:1}
+  button{font:inherit;color:var(--txt);background:var(--card);border:1px solid var(--line);
+         border-radius:10px;padding:7px 13px;cursor:pointer;backdrop-filter:blur(14px);transition:.15s}
+  button:hover{background:rgba(255,255,255,.11)}
+  button.on{color:var(--ok);border-color:rgba(61,220,151,.4)}
+  button:disabled{opacity:.55;cursor:default}
+  .tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:2px 9px}
+  .tag.on{color:var(--ok);border-color:rgba(61,220,151,.4)}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 16px 14px;
+        backdrop-filter:blur(18px);box-shadow:0 10px 40px rgba(0,0,0,.28)}
+  .card h3{margin:0 0 10px;font-size:11px;font-weight:600;letter-spacing:.14em;color:var(--dim);text-transform:uppercase}
+
+  /* 激光线舞台 */
+  .stage-card{margin-bottom:14px;position:relative;overflow:hidden;transition:box-shadow .25s,border-color .25s}
+  .stage-card.flash{border-color:rgba(255,93,115,.55);box-shadow:0 0 0 1px rgba(255,93,115,.35),0 0 60px rgba(255,93,115,.28)}
+  .stage-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+  .stage-head h3{margin:0}
+  .stage-meta{font-size:12px;color:var(--dim)}
+  .stage-meta b{color:var(--txt);font-weight:600;font-variant-numeric:tabular-nums}
+  #stage{display:block;width:100%;height:270px;margin-top:8px;border-radius:12px;
+         background:radial-gradient(ellipse at 50% 55%, rgba(30,44,66,.55), rgba(6,9,15,.28));
+         border:1px solid var(--line)}
+  @media(max-width:640px){#stage{height:220px}}
+
+  .stats{display:flex;flex-wrap:wrap;gap:0 34px;margin-top:6px}
+  .stats>div{min-width:104px;font-size:11px;letter-spacing:.12em;color:var(--dim);padding-top:10px}
+  .stats b{display:block;font-size:28px;color:var(--txt);letter-spacing:0;margin-top:2px;
+           font-variant-numeric:tabular-nums;line-height:1.15}
+  .stats b.red{color:var(--red)}
+  .stats b.zh{font-size:18px;line-height:28px}
+
+  .game{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px;padding-top:12px;
+        border-top:1px dashed var(--line)}
+
+  .grid{display:grid;grid-template-columns:1.55fr 1fr;gap:14px}
+  @media(max-width:860px){.grid{grid-template-columns:1fr}}
+  .state-row{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+  .state{font-size:22px;font-weight:700}
+  .state.EMPTY{color:var(--empty)} .state.STILL{color:var(--still)}
+  .state.MOTION{color:var(--motion)} .state.ACTIVE{color:var(--active)}
+  .since{color:var(--dim);font-size:12px}
+  .sub{display:flex;gap:18px;margin-top:6px;color:var(--dim);font-size:12px;flex-wrap:wrap}
+  .sub b{color:var(--txt);font-weight:600}
+
+  canvas#chart{display:block;width:100%;height:180px;margin-top:10px;background:rgba(0,0,0,.22);
+         border:1px solid var(--line);border-radius:12px}
+  .legend{display:flex;gap:14px;font-size:11px;color:var(--dim);margin-top:8px;flex-wrap:wrap}
+  .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+
+  .link{padding:8px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
+  .link:last-child{border-bottom:0}
+  .link .top{display:flex;justify-content:space-between;gap:8px}
+  .link .id{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .link .id small{color:var(--dim)}
+  .link .dbm{font-variant-numeric:tabular-nums;color:var(--dim)}
+  .bar{height:5px;border-radius:4px;background:rgba(255,255,255,.08);margin-top:6px;overflow:hidden}
+  .bar>div{height:100%;border-radius:4px;background:linear-gradient(90deg,#4fc3f7,#3ddc97);transition:width .4s}
+  .bar.en>div{background:linear-gradient(90deg,#ffd166,#ff5d73)}
+
+  .ev{max-height:200px;overflow:auto;font-size:12px;margin-top:8px}
+  .ev .row{display:flex;gap:10px;padding:4px 0;color:var(--dim);font-variant-numeric:tabular-nums;border-bottom:1px dashed rgba(255,255,255,.05)}
+  .ev .row:last-child{border-bottom:0}
+  .ev b{color:var(--txt);font-weight:600}
+  .ev .dot{width:7px;height:7px;border-radius:50%;background:var(--red);margin-top:5px;flex:0 0 auto}
+  .ev .t{flex:1;color:var(--txt)}
+  .ev .e{color:var(--faint)}
+  .empty-hint{color:var(--faint);font-size:12px;padding:8px 0}
+  .chan{margin-top:10px;color:var(--faint);font-size:11px;line-height:1.75}
+  .chan b{color:var(--dim);font-weight:600}
+  .err{color:#ff8a8a;font-size:12px;margin-top:8px;white-space:pre-wrap}
+
+  .overlay{position:fixed;inset:0;background:rgba(7,10,16,.78);backdrop-filter:blur(6px);
+           display:none;align-items:center;justify-content:center;z-index:10;padding:20px}
+  .overlay.on{display:flex}
+  .ov-card{max-width:420px;width:100%;background:var(--bg1);border:1px solid var(--line);
+           border-radius:18px;padding:26px 24px;text-align:center}
+  .ov-card h2{margin:0 0 8px;font-size:17px}
+  .ov-card p{color:var(--dim);font-size:13px;margin:0 0 18px;line-height:1.7}
+  .pbar{height:6px;border-radius:4px;background:rgba(255,255,255,.09);overflow:hidden}
+  .pbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#4fc3f7,#3ddc97);transition:width .4s}
+
+  /* 微信推送弹窗 */
+  #wxModal{z-index:12}
+  .ov-card.wx{max-width:460px;text-align:left}
+  .ov-card.wx h2{margin:0 0 8px;font-size:17px}
+  .ov-card.wx p{text-align:left;margin:0 0 10px;font-size:12.5px;line-height:1.75}
+  .ov-card.wx p a{color:var(--cyan);text-decoration:underline;word-break:break-all}
+  .wx-input{width:100%;margin:4px 0 6px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
+            background:rgba(0,0,0,.28);color:var(--txt);font:inherit;font-size:13px;outline:none}
+  .wx-input:focus{border-color:rgba(79,195,247,.65);box-shadow:0 0 0 3px rgba(79,195,247,.12)}
+  .wx-err{color:#ff8a8a;font-size:12px;min-height:18px;margin:0 0 8px !important}
+  .wx-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px}
+  .wx-actions #wxOff{margin-right:auto}
+  button.primary{background:rgba(61,220,151,.16);border-color:rgba(61,220,151,.45);color:var(--ok)}
+  button.primary:hover{background:rgba(61,220,151,.24)}
+  button.danger{color:#ff8a8a;border-color:rgba(255,93,115,.3)}
+  button.danger:hover{background:rgba(255,93,115,.14)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">WIFI 激光警戒线 · ESP32-S3 CSI<small>路由器 ↔ ESP32-S3 这条链路 · CSI 帧流（本程序 5Hz 处理）</small></div>
+    <span class="live"><i></i>LIVE</span>
+    <span class="tag" id="backendTag">backend: —</span>
+    <span class="tag" id="webhookTag">微信通知: —</span>
+    <span class="tag" id="sensTag">灵敏度: —</span>
+    <div class="spacer"></div>
+    <button id="wxBtn">微信推送：关</button>
+    <button id="sndBtn" class="on">提示音：开</button>
+    <button id="recal">重新校准</button>
+  </header>
+
+  <section class="card stage-card" id="stageCard">
+    <div class="stage-head">
+      <h3>实时警戒线</h3>
+      <span class="stage-meta">人穿过 → 线闪红 + 计数 +1 · 今日已穿越 <b id="stageCount">0</b> 次</span>
+    </div>
+    <canvas id="stage"></canvas>
+    <div class="stats">
+      <div>今日穿越<b class="red" id="crossCount">0</b></div>
+      <div>最近穿越<b class="zh" id="lastCross">—</b></div>
+      <div>房间状态<b class="zh" id="stateZh">无人</b></div>
+      <div>运动能量<b id="energy">0.00</b></div>
+      <div>进入阈值<b class="zh" id="thM">—</b></div>
+    </div>
+    <div class="game">
+      <span class="spy-msg">玩法：有人偷偷穿过警戒线 → 自动报警 + 小人走过，抓到一个偷袭者。</span>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h3>运动能量 × 阈值</h3>
+      <div class="state-row">
+        <span class="state" id="state">EMPTY</span>
+        <span class="since" id="since">—</span>
+      </div>
+      <div class="sub">
+        <span>进入阈值 <b id="thM2">—</b></span>
+        <span>活跃阈值 <b id="thA2">—</b></span>
+        <span>主链路 RSSI <b id="rssi">—</b></span>
+      </div>
+      <canvas id="chart"></canvas>
+      <div class="legend">
+        <span><i style="background:#ffd166"></i>运动能量</span>
+        <span><i style="background:#ff5d73"></i>活跃阈值</span>
+        <span><i style="background:#4fc3f7"></i>进入阈值</span>
+        <span><i style="background:#6f8fb3"></i>主链路 RSSI(dBm)</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>信号链路</h3>
+      <div id="links"><div class="empty-hint">等待采样…</div></div>
+      <h3 style="margin-top:14px">穿越记录</h3>
+      <div class="ev" id="events"><div class="empty-hint">暂无穿越</div></div>
+      <div class="chan">
+        <b>能做什么：</b>检测“路由器 ↔ 笔记本”这条链路附近有没有人明显走过（进入 MOTION/ACTIVE 即记一次穿越）。<br>
+        <b>做不到：</b>方向、距离、人数、身份；坐着不动基本测不到。RSSI 是单链路标量，这是物理边界。
+      </div>
+      <div class="err" id="err"></div>
+    </section>
+  </div>
+</div>
+
+<div class="overlay on" id="overlay">
+  <div class="ov-card">
+    <h2>正在学习安静基线</h2>
+    <p>请保持房间安静（约 <b id="calibSecs">8</b> 秒）。校准完成后警戒线开始工作。</p>
+    <div class="pbar"><i id="pbar"></i></div>
+    <p style="margin:14px 0 0" id="pct">0%</p>
+  </div>
+</div>
+
+<div class="overlay" id="wxModal" role="dialog" aria-modal="true" aria-labelledby="wxTitle">
+  <div class="ov-card wx">
+    <h2 id="wxTitle">开启微信提醒</h2>
+    <p>打开 <a href="https://sct.ftqq.com/" target="_blank" rel="noopener">Server酱（sct.ftqq.com）</a>，微信扫码登录，复制页面上的 <b>SendKey</b>（SCT 开头的一串字符），粘贴到下面点「确定」即可。</p>
+    <p>之后每次检测到有人穿过警戒线，微信会收到一条提醒（30 秒内最多一条；免费版每日条数以 Server酱 官网为准）。</p>
+    <input id="wxKey" class="wx-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 SendKey（SCT 开头）">
+    <p class="wx-err" id="wxErr"></p>
+    <div class="wx-actions">
+      <button id="wxOff" class="danger" style="display:none">关闭推送</button>
+      <button id="wxCancel">关闭</button>
+      <button id="wxOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const ST_COLOR = {EMPTY:'#5b677a',STILL:'#4fc3f7',MOTION:'#ffd166',ACTIVE:'#ff5d73'};
+const STATE_ZH = {EMPTY:'无人', STILL:'静止', MOTION:'有人走动', ACTIVE:'活动明显'};
+let last = null;
+
+// ---- 状态 / 动画状态 ----------------------------------------------------
+const UI = {
+  flashUntil: 0,        // 本次穿越闪红截止时刻（performance.now）
+  seenCrossAt: null,    // 已提示过的 last_crossing_at
+  soundOn: true,        // 默认开启提示音；被浏览器拦截时，首次点击/按键后自动补播
+  soundBlocked: false,  // 自动播放被浏览器拦截
+  alertPending: false,  // 有被拦截的警报，等解锁后补播
+  audioUnlocked: false, // 页面已收到过用户手势
+  alertBed: null,       // 警报音 <audio>（assets/alert.mp3）
+  alertSeq: 0,          // 当前警报序号：旧回调/看门狗据此失效
+  alertTimer: 0,        // 看门狗定时器
+  walkT0: 0,            // 警报小人开始走动时刻（performance.now）
+  walkDone: false,      // 本趟是否已走完（一次警报只走一趟）
+};
+
+function hexA(hex, a){
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${a.toFixed(4)})`;
+}
+function stateZh(s){ return STATE_ZH[s] || s || '—'; }
+function fmtTime(t){ return new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}); }
+// 脱敏：真实 WiFi 名称 / BSSID 不直接上屏，防止截图泄露到公众号或网上
+function maskSsid(s){
+  if (s == null) return '';
+  const t = String(s);
+  if (!t || t === '?') return t;
+  return (t.length <= 2 ? t.slice(0, 1) : t.slice(0, 2)) + '***';
+}
+function maskId(id){
+  const s = String(id || '');
+  const p = s.split(':');
+  if (p.length >= 5){
+    const tail = p.slice(3, p.length - 1).map(() => '**');
+    return p.slice(0, 3).concat(tail, p[p.length - 1]).join(':');
+  }
+  return s;
+}
+
+// ---- 警报音：assets/alert.mp3（用户提供的警报音）+ 英文播报，两者混合同时播放 ----
+// 穿越时：警报音循环垫底，英文语音“Illegal intrusion detected!”连续播报 3 遍，
+// 播完自动停掉警报音（另有 12 秒看门狗兜底）。
+const ALERT_AUDIO_URL = '/assets/alert.mp3';
+const ALERT_VOICE_TEXT = 'Illegal intrusion detected!';
+const ALERT_VOICE_TIMES = 3;
+const ALERT_BED_VOLUME = 0.55;   // 警报音压低一点，让英文播报听得清
+const ALERT_MAX_MS = 12000;
+
+function getAlertBed(){
+  if (UI.alertBed) return UI.alertBed;
+  try {
+    UI.alertBed = new Audio(ALERT_AUDIO_URL);
+    UI.alertBed.preload = 'auto';
+  } catch(e){ UI.alertBed = null; }
+  return UI.alertBed;
+}
+function stopAlert(){
+  UI.alertSeq++;
+  try { clearTimeout(UI.alertTimer); } catch(e){}
+  try {
+    const b = UI.alertBed;
+    if (b) { b.pause(); b.currentTime = 0; b.loop = false; }
+  } catch(e){}
+  try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch(e){}
+  UI.alertPending = false;
+}
+function stopAlertBed(seq){
+  if (seq !== UI.alertSeq) return;     // 已被新一轮警报或关闭提示音取代
+  UI.alertSeq++;
+  try { clearTimeout(UI.alertTimer); } catch(e){}
+  try {
+    const b = UI.alertBed;
+    if (b) { b.pause(); b.currentTime = 0; b.loop = false; }
+  } catch(e){}
+}
+function alertIntruder(){
+  if (!UI.soundOn) return;
+  const seq = ++UI.alertSeq;
+  try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch(e){}
+  try { clearTimeout(UI.alertTimer); } catch(e){}
+
+  // 1) 警报音：语音播报期间循环播放（5.6 秒一遍）
+  const bed = getAlertBed();
+  if (bed){
+    try {
+      bed.pause(); bed.currentTime = 0; bed.loop = true; bed.volume = ALERT_BED_VOLUME;
+      const p = bed.play();
+      if (p && p.catch) p.catch(()=>{
+        // 浏览器自动播放策略拦截：记下来，等页面第一次点击/按键后自动补播
+        UI.soundBlocked = true; UI.alertPending = true; refreshSndBtn();
+      });
+    } catch(e){}
+  }
+
+  // 2) 英文播报“非法入侵”连续 3 遍，与警报音同时响
+  let spoke = false;
+  if ('speechSynthesis' in window){
+    try {
+      const ss = window.speechSynthesis;
+      const voices = ss.getVoices() || [];
+      const voice = voices.find(v => /^en[-_]US/i.test(v.lang))
+                 || voices.find(v => /^en/i.test(v.lang)) || null;
+      for (let i = 0; i < ALERT_VOICE_TIMES; i++){
+        const u = new SpeechSynthesisUtterance(ALERT_VOICE_TEXT);
+        u.lang = 'en-US'; u.rate = 0.95; u.pitch = 1.0; u.volume = 1.0;
+        if (voice) u.voice = voice;
+        if (i === ALERT_VOICE_TIMES - 1){
+          u.onend = () => stopAlertBed(seq);
+          u.onerror = () => stopAlertBed(seq);
+        }
+        ss.speak(u);
+      }
+      spoke = true;
+    } catch(e){}
+  }
+
+  if (!spoke){
+    // 没有语音合成：警报音只放一遍就停
+    if (bed){ try { bed.loop = false; } catch(e){} }
+    return;
+  }
+  UI.alertTimer = setTimeout(() => stopAlertBed(seq), ALERT_MAX_MS);
+}
+if ('speechSynthesis' in window) {
+  try { window.speechSynthesis.getVoices(); } catch(e){}   // 预取英文音色列表
+}
+try { getAlertBed(); } catch(e){}                          // 页面加载即预载警报音
+
+// 提示音默认开启；按钮只用来静音 / 试听
+function refreshSndBtn(){
+  const b = $('sndBtn');
+  if (!UI.soundOn){
+    b.textContent = '提示音：关（点击开启）';
+    b.classList.remove('on');
+  } else {
+    b.textContent = UI.soundBlocked ? '提示音：开（点一下页面发声）' : '提示音：开';
+    b.classList.add('on');
+  }
+}
+$('sndBtn').addEventListener('click', ()=>{
+  UI.soundOn = !UI.soundOn;
+  if (UI.soundOn) {
+    UI.soundBlocked = false; UI.alertPending = false; UI.audioUnlocked = true;
+    refreshSndBtn();
+    alertIntruder();            // 试听：警报音 + 英文播报 3 遍
+  } else {
+    stopAlert();                // 关掉声音并停掉正在响的警报
+    refreshSndBtn();
+  }
+});
+// 浏览器禁止“无交互自动出声”：页面第一次点击/按键/触摸时自动解锁并补播被拦下的警报
+function unlockAudio(){
+  if (UI.audioUnlocked) return;
+  UI.audioUnlocked = true;
+  if (!UI.soundOn) return;
+  const hadPending = UI.alertPending;
+  UI.soundBlocked = false;
+  refreshSndBtn();
+  if (hadPending) {
+    UI.alertPending = false;
+    alertIntruder();            // 补播本轮警报
+  } else {
+    const bed = getAlertBed();
+    if (bed){
+      try {
+        bed.volume = 0;
+        const reset = () => { try { bed.pause(); bed.currentTime = 0; bed.volume = ALERT_BED_VOLUME; } catch(e){} };
+        const p = bed.play();
+        if (p && p.then) p.then(reset).catch(() => { try { bed.volume = ALERT_BED_VOLUME; } catch(e){} });
+        else reset();
+      } catch(e){ try { bed.volume = ALERT_BED_VOLUME; } catch(e){} }
+    }
+    try {
+      if ('speechSynthesis' in window) {   // 静默解锁语音合成
+        const u = new SpeechSynthesisUtterance(' ');
+        u.volume = 0;
+        window.speechSynthesis.speak(u);
+      }
+    } catch(e){}
+  }
+}
+['pointerdown','keydown','touchstart'].forEach(ev => window.addEventListener(ev, (e)=>{
+  if (e.target && e.target.closest && e.target.closest('#sndBtn')) return;   // 按钮自己处理
+  unlockAudio();
+}, { passive: true }));
+
+// ---- 微信推送开关（Server酱 SendKey 在页面里填，服务端存本机 .notify.json） ----
+function refreshWxBtn(){
+  const b = $('wxBtn');
+  if (!b) return;
+  const on = !!(last && last.webhook);
+  const bad = on && last && last.webhook_error;
+  b.textContent = on ? (bad ? '微信推送：开（上次推送失败）' : '微信推送：开') : '微信推送：关';
+  b.classList.toggle('on', on);
+  const off = $('wxOff');
+  if (off) off.style.display = on ? '' : 'none';
+}
+function wxErr(msg){
+  const e = $('wxErr');
+  if (e) e.textContent = msg || '';
+}
+function openWxModal(){
+  $('wxKey').value = '';
+  wxErr('');
+  refreshWxBtn();
+  $('wxModal').classList.add('on');
+  setTimeout(() => { try { $('wxKey').focus(); } catch(e){} }, 30);
+}
+function closeWxModal(){
+  $('wxModal').classList.remove('on');
+  $('wxKey').value = '';
+  wxErr('');
+}
+async function postNotify(body){
+  const r = await fetch('/api/notify', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
+  });
+  let d = {};
+  try { d = await r.json(); } catch(e){}
+  if (!r.ok || !d.ok) throw new Error(d.error || ('请求失败（HTTP ' + r.status + '）'));
+  return d;
+}
+$('wxBtn').addEventListener('click', openWxModal);
+$('wxCancel').addEventListener('click', closeWxModal);
+$('wxModal').addEventListener('click', (e)=>{ if (e.target === $('wxModal')) closeWxModal(); });
+$('wxOk').addEventListener('click', async ()=>{
+  const key = $('wxKey').value.trim();
+  if (!key){ wxErr('请先粘贴 Server酱 的 SendKey'); return; }
+  try {
+    await postNotify({key});
+    closeWxModal();
+    await tick();
+  } catch(err){ wxErr(err.message || '保存失败'); }
+});
+$('wxOff').addEventListener('click', async ()=>{
+  try {
+    await postNotify({key:'', enabled:false});
+    closeWxModal();
+    await tick();
+  } catch(err){ wxErr(err.message || '关闭失败'); }
+});
+$('wxKey').addEventListener('keydown', (e)=>{ if (e.key === 'Enter') $('wxOk').click(); });
+window.addEventListener('keydown', (e)=>{
+  if (e.key === 'Escape' && $('wxModal').classList.contains('on')) closeWxModal();
+});
+
+// ---- 能量曲线 -----------------------------------------------------------
+function drawChart(snap){
+  const cv = $('chart'), w = cv.clientWidth, h = cv.clientHeight, dpr = devicePixelRatio||1;
+  if (cv.width !== w*dpr) { cv.width = w*dpr; cv.height = h*dpr; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+
+  const hist = snap.history || [];
+  const padL = 6, padR = 6, padT = 10, padB = 16;
+  const iw = w-padL-padR, ih = h-padT-padB;
+  const eMax = Math.max(snap.thresholds.active_enter*1.35, 1.2, ...hist.map(p=>p.e||0), 0.1);
+  const yOf = e => padT + ih - Math.min(1, e/eMax)*ih;
+  const n = hist.length;
+  const xOf = i => padL + (n<=1?0:(i/(n-1))*iw);
+
+  ctx.strokeStyle='rgba(255,255,255,.06)'; ctx.lineWidth=1;
+  for(let k=1;k<=4;k++){ const y=padT+ih*k/4; ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke(); }
+
+  const th = snap.thresholds;
+  for (const [v,c] of [[th.motion_enter,'#4fc3f7'],[th.active_enter,'#ff5d73']]) {
+    const y=yOf(v); ctx.strokeStyle=c; ctx.globalAlpha=.55; ctx.setLineDash([4,5]);
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha=1;
+  }
+  if (n>=2) {
+    const rs = hist.map(p=>p.r).filter(v=>v!==null&&v!==undefined);
+    if (rs.length>=2) {
+      const rMin=Math.min(...rs)-1.5, rMax=Math.max(...rs)+1.5;
+      ctx.strokeStyle='rgba(111,143,179,.55)'; ctx.lineWidth=1.2; ctx.beginPath();
+      hist.forEach((p,i)=>{ if(p.r==null)return; const y=padT+ih-(p.r-rMin)/(rMax-rMin)*ih;
+        i?ctx.lineTo(xOf(i),y):ctx.moveTo(xOf(i),y); });
+      ctx.stroke();
+    }
+    const grad = ctx.createLinearGradient(0,padT,0,padT+ih);
+    grad.addColorStop(0,'rgba(255,209,102,.32)'); grad.addColorStop(1,'rgba(255,209,102,0)');
+    ctx.beginPath(); ctx.moveTo(xOf(0), padT+ih);
+    hist.forEach((p,i)=>ctx.lineTo(xOf(i), yOf(p.e||0)));
+    ctx.lineTo(xOf(n-1), padT+ih); ctx.closePath(); ctx.fillStyle=grad; ctx.fill();
+
+    ctx.beginPath(); hist.forEach((p,i)=>{ const y=yOf(p.e||0); i?ctx.lineTo(xOf(i),y):ctx.moveTo(xOf(i),y); });
+    ctx.strokeStyle='#ffd166'; ctx.lineWidth=1.8; ctx.stroke();
+    const lx=xOf(n-1), ly=yOf(hist[n-1].e||0);
+    ctx.beginPath(); ctx.arc(lx,ly,3.2,0,7); ctx.fillStyle='#ffd166'; ctx.fill();
+  }
+}
+
+// ---- 渲染（每 400ms 拉一次 /api/state） ----------------------------------
+function render(snap){
+  last = snap;
+  const st = snap.state;
+  const el = $('state'); el.textContent = st; el.className = 'state '+st;
+  $('since').textContent = snap.calibrating ? '校准中…' :
+    ('已持续 ' + Math.max(0, Math.floor(snap.now - snap.state_since)) + 's');
+  $('energy').textContent = (snap.energy||0).toFixed(2);
+  $('thM').textContent = snap.thresholds.motion_enter.toFixed(2);
+  $('thM2').textContent = snap.thresholds.motion_enter.toFixed(2);
+  $('thA2').textContent = snap.thresholds.active_enter.toFixed(2);
+  $('backendTag').textContent = 'backend: ' + (snap.runner && snap.runner.backend || '—');
+  const wh = $('webhookTag');
+  const whErr = !!(snap.webhook && snap.webhook_error);
+  wh.textContent = '微信通知: ' + (snap.webhook ? (whErr ? '推送失败' : '已开启') : '未开启');
+  wh.classList.toggle('on', !!snap.webhook && !whErr);
+  refreshWxBtn();
+  $('sensTag').textContent = '灵敏度 ×' + (snap.sensitivity != null
+    ? String(Number(snap.sensitivity).toFixed(2)).replace(/\.?0+$/, '') : '—');
+
+  // 穿越计数与提示
+  $('crossCount').textContent = snap.crossings_today || 0;
+  $('stageCount').textContent = snap.crossings_today || 0;
+  $('lastCross').textContent = snap.last_crossing_at ? fmtTime(snap.last_crossing_at) : '—';
+  const zh = $('stateZh');
+  zh.textContent = snap.calibrating ? '校准中' : stateZh(st);
+  zh.style.color = ST_COLOR[st] || ST_COLOR.EMPTY;
+
+  const lc = snap.last_crossing_at || null;
+  if (lc !== UI.seenCrossAt) {
+    if (UI.seenCrossAt !== null && lc !== null) {
+      UI.flashUntil = performance.now() + 1800;
+      UI.walkT0 = performance.now();      // 新警报：小人从上方重新走一趟
+      UI.walkDone = false;
+      alertIntruder();
+    }
+    UI.seenCrossAt = lc;
+  }
+  $('stageCard').classList.toggle('flash', performance.now() < UI.flashUntil);
+
+  // 最近链路 RSSI
+  const main = (snap.links || [])[0];
+  $('rssi').textContent = main && main.rssi != null ? main.rssi.toFixed(1) + ' dBm' : '—';
+
+  // 信号链路
+  const lk = $('links');
+  if (!snap.links.length) lk.innerHTML = '<div class="empty-hint">暂无链路数据（未连接 WiFi 或后端不可用）</div>';
+  else lk.innerHTML = snap.links.map(l=>{
+    const r = l.rssi==null? -100 : l.rssi;
+    const pct = Math.max(2, Math.min(100, (r+100)/60*100));
+    const ep = Math.max(2, Math.min(100, l.energy*25));
+    return `<div class="link">
+      <div class="top"><span class="id">${l.ssid?`<small>${maskSsid(l.ssid)}</small> · `:''}${maskId(l.id)}</span>
+      <span class="dbm">${l.rssi==null?'—':l.rssi.toFixed(1)} dBm</span></div>
+      <div class="bar"><div style="width:${pct}%"></div></div>
+      <div class="bar en" style="height:3px"><div style="width:${ep}%"></div></div>
+    </div>`;
+  }).join('');
+
+  // 穿越记录
+  const ev = $('events');
+  const cs = (snap.crossings || []).slice().reverse();
+  ev.innerHTML = cs.length ? cs.map(c=>`<div class="row"><span class="dot"></span>
+      <span class="t">${fmtTime(c.t)} 有人穿过</span>
+      <span class="e">能量 ${Number(c.energy).toFixed(2)}</span></div>`).join('')
+    : '<div class="empty-hint">暂无穿越</div>';
+
+  // 校准遮罩
+  const ov = $('overlay');
+  if (snap.calibrating) {
+    ov.classList.add('on');
+    $('pbar').style.width = ((snap.calib_progress||0)*100).toFixed(0)+'%';
+    $('pct').textContent = Math.round((snap.calib_progress||0)*100)+'%';
+  } else ov.classList.remove('on');
+
+  // 错误提示
+  const err = $('err');
+  const ru = snap.runner || {};
+  if (ru.error) err.textContent = ru.error;
+  else if (ru.no_link_since && snap.now - ru.no_link_since > 5)
+    err.textContent = '未取到 WiFi 信号：请确认已连接 WiFi 且 netsh 可用。';
+  else if (!snap.calibrating && ru.stale_seconds != null && ru.stale_seconds > 25)
+    err.textContent = 'WiFi 信号值已 ' + Math.round(ru.stale_seconds) + ' 秒未变化（网卡驱动未刷新），检测会表现为无反应。'
+      + ' 请确认未加 --no-scan，必要时重启程序或切换后端。';
+  else err.textContent = '';
+
+  drawChart(snap);
+}
+
+async function tick(){
+  try {
+    const r = await fetch('/api/state', {cache:'no-store'});
+    if (!r.ok) return;
+    const snap = await r.json();
+    render(snap);
+  } catch(e) {}
+}
+
+$('recal').addEventListener('click', async ()=>{
+  await fetch('/api/recalibrate', {method:'POST'});
+  tick();
+});
+tick();
+setInterval(tick, 400);
+
+// 警报小人：8-bit 火柴人，自上而下穿过警戒线（仅示意“有人走动”，不代表真实方位/距离）
+function drawWalker(ctx, cx, baseY, t, sf, alpha, color, cycles){
+  const ph = t * Math.PI * 2 * (cycles || 4);       // 一趟走 cycles 个步态周期
+  const bob = Math.abs(Math.sin(ph)) * 1.6 * sf;
+  const legL = 12 * sf, armL = 10.5 * sf;
+  const hipY = baseY - legL - bob;
+  const shY = hipY - 13 * sf;
+  const headR = 5 * sf;
+  const headY = shY - headR - 1.6 * sf;
+  const a1 = Math.sin(ph) * 0.62, a2 = -a1;         // 腿的摆角，手臂反向摆
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.strokeStyle = color; ctx.fillStyle = color;
+  ctx.lineWidth = 2.3 * sf; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.shadowColor = '#ff5d73'; ctx.shadowBlur = 10;
+  ctx.beginPath(); ctx.arc(cx, headY, headR, 0, Math.PI * 2); ctx.fill();   // 头
+  ctx.beginPath(); ctx.moveTo(cx, shY); ctx.lineTo(cx, hipY); ctx.stroke(); // 躯干
+  const sx = cx, sy = shY + 2 * sf;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy); ctx.lineTo(sx + Math.sin(a2) * armL, sy + Math.cos(a2) * armL);
+  ctx.moveTo(sx, sy); ctx.lineTo(sx + Math.sin(a1) * armL, sy + Math.cos(a1) * armL);
+  ctx.stroke();                                                             // 手臂
+  ctx.beginPath();
+  ctx.moveTo(cx, hipY); ctx.lineTo(cx + Math.sin(a1) * legL, hipY + Math.cos(a1) * legL);
+  ctx.moveTo(cx, hipY); ctx.lineTo(cx + Math.sin(a2) * legL, hipY + Math.cos(a2) * legL);
+  ctx.stroke();                                                             // 腿
+  ctx.restore();
+}
+// ---- 警戒线舞台动画（独立 rAF） ------------------------------------------
+function drawStage(nowMs){
+  const cv = $('stage');
+  if (!cv) return;
+  const rect = cv.getBoundingClientRect();
+  const w = Math.max(220, Math.round(rect.width));
+  const h = Math.max(160, Math.round(rect.height));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (cv.width !== w*dpr || cv.height !== h*dpr) { cv.width = w*dpr; cv.height = h*dpr; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+
+  const snap = last || {};
+  const st = snap.state || 'EMPTY';
+  const calib = !!snap.calibrating;
+  const now = performance.now();
+  const flashLeft = Math.max(0, UI.flashUntil - now);
+  const active = st === 'MOTION' || st === 'ACTIVE';
+  const hot = flashLeft > 0 || active;
+
+  const pad = Math.min(104, w * 0.17);
+  const x1 = pad, x2 = w - pad, y = h * 0.5;
+  const red = '#ff5d73', cyan = '#4fc3f7', amber = '#ffd166';
+  const baseCol = hot ? red : cyan;
+
+  // 背景：淡网格
+  ctx.strokeStyle = 'rgba(255,255,255,.035)'; ctx.lineWidth = 1;
+  for (let gx = 24; gx < w; gx += 48) { ctx.beginPath(); ctx.moveTo(gx, 10); ctx.lineTo(gx, h - 10); ctx.stroke(); }
+  for (let gy = 24; gy < h; gy += 48) { ctx.beginPath(); ctx.moveTo(10, gy); ctx.lineTo(w - 10, gy); ctx.stroke(); }
+
+  // 端点（路由器 / ESP32-S3）
+  function node(x, label, sub, kind){
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x, y, 27, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(12,18,30,.92)'; ctx.fill();
+    ctx.strokeStyle = hexA(baseCol, hot ? .9 : .55); ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.strokeStyle = hot ? '#ffffff' : '#cfe3f5';
+    ctx.fillStyle = hot ? '#ffffff' : '#cfe3f5';
+    ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+    if (kind === 'ap') {
+      ctx.strokeRect(x - 13, y + 2, 26, 12);
+      ctx.beginPath(); ctx.arc(x, y + 2, 6, -Math.PI * 0.78, -Math.PI * 0.22); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y + 2, 11, -Math.PI * 0.78, -Math.PI * 0.22); ctx.stroke();
+    } else if (kind === 'esp') {
+      // ESP32-S3 开发板：芯片 + 两侧排针
+      ctx.strokeRect(x - 11, y - 11, 22, 22);
+      ctx.fillRect(x - 4, y - 4, 8, 8);
+      for (let k = -8; k <= 8; k += 8) {
+        ctx.beginPath(); ctx.moveTo(x - 16, y + k); ctx.lineTo(x - 11, y + k); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x + 11, y + k); ctx.lineTo(x + 16, y + k); ctx.stroke();
+      }
+    }
+    ctx.font = '11px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(232,237,245,.92)';
+    ctx.fillText(label, x, y + 47);
+    if (sub) { ctx.fillStyle = 'rgba(139,151,171,.85)'; ctx.font = '10px ui-monospace, Consolas, monospace'; ctx.fillText(sub, x, y + 63); }
+    ctx.restore();
+  }
+  const ssid = maskSsid(((snap.links && snap.links[0] && snap.links[0].ssid) || 'AP'));
+  node(x1, '路由器（AP）', String(ssid || 'AP').slice(0, 18), 'ap');
+  node(x2, 'ESP32-S3（接收端）', 'CSI 帧流', 'esp');
+
+  // 警戒线
+  ctx.save();
+  if (hot) {
+    const strength = active ? (0.75 + 0.25 * Math.sin(now / 140)) : (flashLeft / 1800);
+    ctx.strokeStyle = hexA(red, 0.35 + 0.55 * strength);
+    ctx.lineWidth = 2.5 + 3.5 * strength;
+    ctx.shadowColor = red; ctx.shadowBlur = 14 + 26 * strength;
+  } else {
+    ctx.strokeStyle = hexA(cyan, .5);
+    ctx.lineWidth = 1.6;
+    ctx.shadowColor = cyan; ctx.shadowBlur = 8;
+  }
+  ctx.setLineDash(hot ? [] : [10, 12]);
+  ctx.lineDashOffset = -(now / 45) % 22;
+  ctx.beginPath(); ctx.moveTo(x1 + 26, y); ctx.lineTo(x2 - 26, y); ctx.stroke();
+  ctx.restore();
+
+  // 线宽再次描一层实线（idle 时也有一条细芯）
+  ctx.save();
+  ctx.strokeStyle = hot ? hexA('#fff', .55) : hexA(cyan, .28);
+  ctx.lineWidth = hot ? 1.4 : 1;
+  ctx.beginPath(); ctx.moveTo(x1 + 26, y); ctx.lineTo(x2 - 26, y); ctx.stroke();
+  ctx.restore();
+
+  // 沿线的扫描光点
+  const span = (x2 - 26) - (x1 + 26);
+  if (!hot) {
+    const k = ((now % 2400) / 2400);
+    const px = (x1 + 26) + span * k;
+    const g = ctx.createRadialGradient(px, y, 0, px, y, 26);
+    g.addColorStop(0, hexA('#bff0ff', .9));
+    g.addColorStop(1, hexA('#bff0ff', 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(px, y, 26, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // 穿越瞬间：从中心扩散的涟漪
+  if (flashLeft > 0) {
+    const p = 1 - flashLeft / 1800;   // 0 → 1
+    for (let i = 0; i < 3; i++) {
+      const k = Math.max(0, p - i * 0.12);
+      if (k <= 0) continue;
+      const r = 16 + k * Math.min(w, h) * 0.62;
+      ctx.beginPath(); ctx.arc(w / 2, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = hexA(red, (1 - k) * 0.65);
+      ctx.lineWidth = 2.2 * (1 - k) + 0.6;
+      ctx.stroke();
+    }
+  }
+
+  // 警报小人：每次“有人穿过”只走一趟——从上方朝下、慢慢穿过警戒线后消失；
+  // 腿脚倒腾得快（步频高），整体移动却慢悠悠；一趟走完不循环，留给下一次警报。
+  if (!calib) {
+    const alarmed = active || flashLeft > 0;
+    if (alarmed && !UI.walkT0 && !UI.walkDone) UI.walkT0 = now;   // 页面打开时已处于活动：补走一趟
+    if (!alarmed) UI.walkDone = false;                            // 恢复安静：下一次活动可以再走
+    if (UI.walkT0) {
+      const WALK_MS = 5600;                          // 整体移动放慢：约 5.6 秒穿过一次
+      const wt = (now - UI.walkT0) / WALK_MS;        // 不取模：走完一趟就停
+      if (wt >= 1) {
+        UI.walkDone = true; UI.walkT0 = 0;           // 一次警报只走这一趟
+      } else {
+        const sf = Math.min(1.45, Math.max(1.1, h / 200));
+        const figH = 37 * sf;                        // 头顶到脚底约 37*sf px
+        const wy0 = 52 + figH;                       // 起点：头顶留在顶部提示文字下方
+        const wy1 = Math.max(wy0 + 60, h - 36);      // 终点：脚底留在底部计数文字上方
+        const wy = wy0 + (wy1 - wy0) * wt;           // 脚底位置：自上而下
+        const edge = Math.min(1, wt / 0.06, (1 - wt) / 0.08);   // 首尾淡入淡出
+        const cycles = Math.max(9, Math.round((wy1 - wy0) / 12)); // 小步快倒腾：步频高、位移慢
+        ctx.save();                                  // 脚底淡淡影子
+        ctx.globalAlpha = 0.25 * edge;
+        ctx.fillStyle = '#000';
+        ctx.beginPath(); ctx.ellipse(w / 2, wy + 2, 14 * sf, 3.2 * sf, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        drawWalker(ctx, w / 2, wy, wt, sf, edge, active ? '#ffd7dc' : '#ffe9ec', cycles);
+      }
+    }
+  }
+
+  // 顶部大字
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if (calib) {
+    ctx.font = 'bold 15px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = 'rgba(139,151,171,.9)';
+    ctx.fillText('校准中…', w / 2, 30);
+  } else if (hot && flashLeft > 0) {
+    const pulse = 0.75 + 0.25 * Math.sin(now / 90);
+    ctx.save();
+    ctx.font = 'bold 22px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = hexA(red, pulse);
+    ctx.shadowColor = red; ctx.shadowBlur = 18;
+    ctx.fillText('⚠ 有人穿过！', w / 2, 34);
+    ctx.restore();
+  } else if (hot) {
+    ctx.font = 'bold 15px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = hexA(amber, .95);
+    ctx.fillText('检测到活动 · 警戒线被扰动', w / 2, 30);
+  } else {
+    ctx.font = '13px system-ui, "PingFang SC", sans-serif';
+    ctx.fillStyle = 'rgba(139,151,171,.85)';
+    ctx.fillText('待命中 · 未检测到穿越', w / 2, 30);
+  }
+
+  // 底部提示：今天次数
+  ctx.font = '11px ui-monospace, Consolas, monospace';
+  ctx.fillStyle = 'rgba(91,103,122,.95)';
+  ctx.fillText((snap.crossings_today || 0) + ' crossings today', w / 2, h - 16);
+}
+(function loop(t){ drawStage(t); requestAnimationFrame(loop); })(performance.now());
+</script>
+</body>
+</html>
